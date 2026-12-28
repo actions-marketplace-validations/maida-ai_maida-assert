@@ -14,31 +14,27 @@ inputs:
     description: 'New directory for acceptance.json, outside the candidate checkout'
     required: true
   maida-version:
-    description: 'Released Maida version, vVERSION'
-    default: 'v0.5.3'
+    description: 'Released Maida version, vVERSION. The default uses hash-locked dependencies; overrides warn and bypass that lock.'
+    default: 'v0.6.1'
 runs:
   using: composite
   steps:
     - name: Set up Python
-      uses: actions/setup-python@v7.0.0
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
       with:
         python-version: '3.12'
     - name: Set up uv
-      uses: astral-sh/setup-uv@v10.1.0
+      uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
       with:
         version: "0.12.17"
-      with:
         enable-cache: 'false'
     - name: Install Maida
       shell: bash
       env:
         MAIDA_VERSION: '${{ inputs.maida-version }}'
       run: |
-        if [[ ! "$MAIDA_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.]+)?$ ]]; then
-          echo 'Use a released Maida version, vVERSION.'
-          exit 2
-        fi
-        uv pip install --system "maida-ai==${MAIDA_VERSION:1}"
+        MAIDA_ACTION_ROOT="$GITHUB_ACTION_PATH/.." MAIDA_ALLOW_GIT=false \
+          bash "$GITHUB_ACTION_PATH/../scripts/install_maida.sh"
     - name: Produce completed run
       shell: bash
       env:

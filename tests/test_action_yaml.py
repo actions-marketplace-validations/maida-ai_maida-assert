@@ -2,6 +2,8 @@
 
 import json
 from pathlib import Path
+import re
+import tomllib
 
 import yaml
 
@@ -17,8 +19,20 @@ def _load_action():
     return yaml.safe_load(ACTION_PATH.read_text())
 
 
-def _readme_yaml_blocks():
-    readme = README_PATH.read_text()
+def _release_ref():
+    heading = next(line for line in (REPO_ROOT / "CHANGELOG.md").read_text().splitlines()
+                   if line.startswith("## v"))
+    return f"maida-ai/maida-assert@{heading.removeprefix('## ')}"
+
+
+def _documentation_text():
+    return "\n".join(path.read_text() for path in (
+        README_PATH, REPO_ROOT / "docs/usage.md", REPO_ROOT / "docs/acceptance.md",
+    ))
+
+
+def _documentation_yaml_blocks():
+    readme = _documentation_text()
     blocks = []
     in_yaml = False
     current = []
@@ -36,16 +50,17 @@ def _readme_yaml_blocks():
     return blocks
 
 
-def test_action_and_readme_match_python_owned_current_main_contract():
+def test_action_and_documentation_match_python_owned_current_main_contract():
     contract = json.loads(CONTRACT_PATH.read_text())
     action = _load_action()
-    readme = README_PATH.read_text()
+    readme = _documentation_text()
     gate_step = next(
         step for step in action["runs"]["steps"] if step.get("id") == "gate"
     )
 
-    assert action["inputs"]["maida-version"]["default"].startswith("v0.5")
+    assert action["inputs"]["maida-version"]["default"] == contract["engine_ref"]
     assert f'maida {contract["cli"]["primary_gate"]} "$RUN_TARGET"' in gate_step["run"]
+    assert contract["action_ref"] == _release_ref()
     assert contract["action_ref"] in readme
     assert contract["install_requirement"] in readme
     assert f'version: {contract["schemas"]["policy"]}' in readme
@@ -60,8 +75,13 @@ def test_ci_runs_contract_tests_for_action_and_documentation_changes():
     workflow = CI_WORKFLOW_PATH.read_text()
 
     assert "- README.md" in workflow
+    assert "- CHANGELOG.md" in workflow
+    assert "- docs/**" in workflow
+    assert "- CONTRIBUTING.md" in workflow
+    assert "- SECURITY.md" in workflow
     assert "- action.yml" in workflow
-    assert "- requirements-dev.txt" in workflow
+    assert "- pyproject.toml" in workflow
+    assert "- uv.lock" in workflow
     assert "- tests/**" in workflow
     assert "pytest -q" in workflow
 
@@ -297,7 +317,7 @@ def test_report_advertises_accept_command_only_when_enabled():
         "${{ inputs.accept-command-enabled }}"
     )
     script = append_step["run"]
-    assert 'if [ "$ACCEPT_COMMAND_ENABLED" = "true" ] && [ -n "$BASELINE" ]; then' in script
+    assert 'if [ "$VERDICT" = "fail" ] && [ "$ACCEPT_COMMAND_ENABLED" = "true" ] && [ -n "$BASELINE" ]; then' in script
     assert "/maida accept [optional reason]" in script
 
 
@@ -305,28 +325,76 @@ def test_pypi_install_uses_maida_ai_package():
     steps = _load_action()["runs"]["steps"]
     install_step = next(step for step in steps if step.get("name") == "Install Maida")
     script = install_step["run"]
-    assert "maida-ai==${MAIDA_VERSION:1}" in script
-    assert "maida==${MAIDA_VERSION:1}" not in script
+    assert "install_maida.sh" in script
+    installer = (REPO_ROOT / "scripts/install_maida.sh").read_text()
+    assert "maida-ai==${MAIDA_VERSION:1}" in installer
+    assert "maida==${MAIDA_VERSION:1}" not in installer
 
 
 def test_maida_version_description_documents_run_command_coupling():
     description = " ".join(
         _load_action()["inputs"]["maida-version"]["description"].split()
     )
-    assert 'Default is "v0.5' in description
+    default = _load_action()["inputs"]["maida-version"]["default"]
+    assert f'Default is "{default}"' in description
 
 
-def test_readme_uses_maida_ai_package_for_local_install():
-    readme = (REPO_ROOT / "README.md").read_text()
+def test_release_engine_defaults_and_lock_match():
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
+    version = project["dependency-groups"]["maida"][0].split("==", 1)[1]
+    for path in (ACTION_PATH, REPO_ROOT / "capture-acceptance/action.yml"):
+        assert yaml.safe_load(path.read_text())["inputs"]["maida-version"]["default"] == f"v{version}"
+    package = next(package for package in lock["package"] if package["name"] == "maida-ai")
+    assert package["version"] == version
+
+
+def test_documentation_uses_maida_ai_package_for_local_install():
+    readme = _documentation_text()
     assert (
-        'uv add "maida-ai>=0.5"' in readme
+        f'uv add "{json.loads(CONTRACT_PATH.read_text())["install_requirement"]}"' in readme
     )
     assert "uv add maida\n" not in readme
 
 
-def test_readme_workflows_use_current_action_version():
+def test_readme_starts_with_released_coding_agent_route_before_workflow_reference():
     readme = README_PATH.read_text()
-    assert "maida-ai/maida-assert@v5" in readme
+    first_command = readme.split("```bash\n", 1)[1].split("```", 1)[0]
+    selected = _load_action()["inputs"]["maida-version"]["default"].removeprefix("v")
+    assert f'uv tool install "maida-ai=={selected}"' in first_command
+    assert "cd my-repo" in first_command
+    assert first_command.index("maida init") < first_command.index("maida check")
+    assert first_command.index("maida check") < first_command.index('exact "View:" command')
+    assert "maida view 83aa19e3" in readme
+    for block in re.findall(r"```bash\n(.*?)```", readme, re.S):
+        assert not re.search(r"<[A-Z][A-Z_]*>", block)
+    assert "Claude Code task" in first_command
+    assert "3 active checks passed" in readme
+    assert readme[:readme.index("```bash")].count("\n") < 40
+    assert "https://maida.ai/docs/getting-started/" in readme
+    assert "maida-tutorials/blob/main/guides/coding-agent.md" in readme
+    assert readme.index("coding-agent getting started guide") < readme.index("```yaml")
+    assert "## Protect the next agent change" in readme
+    assert "$15" in readme and "VIP" in readme
+    for obsolete in ("unreleased", "wheel from main", "install_capture", "MAIDA_DATA_DIR", "--expect-status", "--no-loops", "--no-guardrails"):
+        assert obsolete not in readme
+    assert set(re.findall(r"maida-ai==([\d.]+)", readme)) == {selected}
+    assert set(re.findall(r"Maida (?:v)?(\d+\.\d+\.\d+)", readme)) == {selected}
+    for reference in re.findall(r"maida-ai/maida-assert@[^\s`]+", readme):
+        assert re.fullmatch(r"maida-ai/maida-assert@[0-9a-f]{40}", reference)
+    for block in _documentation_yaml_blocks()[:1]:
+        # The README's executable example uses an immutable release revision
+        # and explicitly selects the same engine the developer used locally.
+        steps = yaml.safe_load(block)["jobs"]["agent-check"]["steps"]
+        action = next(step for step in steps if step.get("uses", "").startswith("maida-ai/maida-assert@"))
+        assert re.fullmatch(r"maida-ai/maida-assert@[0-9a-f]{40}", action["uses"])
+        assert action["with"]["maida-version"] == f"v{selected}"
+
+
+def test_documentation_workflows_use_current_action_version():
+    readme = _documentation_text()
+    assert _release_ref() in readme
+    assert "maida-ai/maida-assert@v5" not in readme
     assert "maida-ai/maida-assert@V4" not in readme
     assert "maida-ai/maida-assert@V5" not in readme
     assert "maida-ai/maida-assert@v1" not in readme
@@ -334,18 +402,18 @@ def test_readme_workflows_use_current_action_version():
     assert "maida-ai/maida-assert@V3" not in readme
 
 
-def test_readme_describes_current_pr_comment_contract():
-    readme = README_PATH.read_text()
+def test_documentation_describes_current_pr_comment_contract():
+    readme = _documentation_text()
     assert "pass/fail/inconclusive verdict" in readme
     assert "top behavior changes" in readme
     assert "stable reason code" in readme
-    assert "concise\nnext steps" in readme
+    assert "concise next steps" in " ".join(readme.split())
     assert "reruns update the existing Maida marker comment in place" in readme
     assert "`maida accept --reason ...` path" in readme
 
 
-def test_readme_documents_baseline_acceptance_workflow():
-    readme = README_PATH.read_text()
+def test_documentation_documents_baseline_acceptance_workflow():
+    readme = _documentation_text()
     assert "intentional behavior change" in readme
     assert "maida diff --baseline baselines/my_agent.json" in readme
     assert (
@@ -355,30 +423,33 @@ def test_readme_documents_baseline_acceptance_workflow():
     assert "git diff baselines/my_agent.json" in readme
     assert "previous baseline hash" in readme
     assert (
-        "Do not use `maida accept` for a\nregression you have not inspected" in readme
+        "Do not use `maida accept` for a regression you have not inspected" in " ".join(readme.split())
     )
 
 
-def test_readme_pr_workflows_declare_minimal_permissions():
+def test_documentation_pr_workflows_declare_minimal_permissions():
     pr_workflows = [
-        block for block in _readme_yaml_blocks() if "on: [pull_request]" in block
+        block for block in _documentation_yaml_blocks() if "on: [pull_request]" in block
     ]
     assert pr_workflows
     for block in pr_workflows:
-        assert (
-            "permissions:\n  contents: read\n  checks: write\n  pull-requests: write"
-            in block
-        )
+        workflow = yaml.safe_load(block)
+        assert workflow["permissions"] == {"contents": "read"}
+        for job in workflow["jobs"].values():
+            assert job["permissions"] == {
+                "contents": "read", "checks": "write", "pull-requests": "write",
+            }
 
 
-def test_readme_no_comment_workflow_omits_pr_write_permission():
-    no_comment_workflows = [
-        block for block in _readme_yaml_blocks() if "post-comment: 'false'" in block
-    ]
-    assert len(no_comment_workflows) == 1
-    workflow = no_comment_workflows[0]
-    assert "permissions:\n  contents: read\n  checks: write" in workflow
-    assert "pull-requests: write" not in workflow
+def test_documentation_no_comment_workflow_omits_pr_write_permission():
+    workflows = [yaml.safe_load(block) for block in _documentation_yaml_blocks()
+                 if "post-comment: 'false'" in block]
+    assert len(workflows) == 1
+    workflow = workflows[0]
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["jobs"]["agent-check"]["permissions"] == {
+        "contents": "read", "checks": "write",
+    }
 
 
 def test_ci_workflow_uses_minimal_job_permissions():
@@ -409,7 +480,7 @@ def test_public_files_use_current_branding():
         ".agent" + "dbg",
         "AGENT" + "DBG",
     )
-    skipped_dirs = {".git", ".pytest_cache", ".ruff_cache", "__pycache__"}
+    skipped_dirs = {".git", ".pytest_cache", ".ruff_cache", "__pycache__", ".venv"}
     skipped_files = {".coverage", "AGENTS.md"}
 
     leaks = []
@@ -421,7 +492,11 @@ def test_public_files_use_current_branding():
             continue
         if any(part in skipped_dirs for part in relative_path.parts):
             continue
-        text = path.read_text(encoding="utf-8")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as e:
+            leaks.append(f"{relative_path} is not UTF-8 encoded: {e}")
+            continue
         for term in forbidden:
             if term in text:
                 leaks.append(f"{relative_path} contains {term}")
@@ -429,8 +504,8 @@ def test_public_files_use_current_branding():
     assert leaks == []
 
 
-def test_readme_documents_write_back_security_and_dispatch_contract():
-    readme = README_PATH.read_text()
+def test_documentation_documents_write_back_security_and_dispatch_contract():
+    readme = _documentation_text()
     assert "maida-ai/maida-assert/write-back@" in readme
     assert "contents: write" in readme
     assert "same-repository pull requests only" in readme
@@ -438,11 +513,14 @@ def test_readme_documents_write_back_security_and_dispatch_contract():
     assert "github.event.client_payload.sha" in readme
     assert "github.event.client_payload.pr_number" in readme
     assert "default-branch SHA" in readme
-    assert "Blocking\nmode rejects dispatch events" in readme
+    assert "explicit commit status" in readme
+    release = _release_ref().split("@", 1)[1]
+    assert f"maida-ai/maida-assert/pr-context@{release}" in readme
+    assert f"maida-ai/maida-assert/publish-status@{release}" in readme
 
 
-def test_readme_documents_authorized_accept_command_workflow():
-    readme = README_PATH.read_text()
+def test_documentation_documents_authorized_accept_command_workflow():
+    readme = _documentation_text()
     assert "maida-ai/maida-assert/accept-command@" in readme
     assert "issue_comment" in readme
     assert "accept-command-enabled: 'true'" in readme
@@ -451,8 +529,8 @@ def test_readme_documents_authorized_accept_command_workflow():
     assert "Fork pull requests" in readme
 
 
-def test_readme_documents_langfuse_trace_command_without_inline_secrets():
-    readme = README_PATH.read_text()
+def test_documentation_documents_langfuse_trace_command_without_inline_secrets():
+    readme = _documentation_text()
     assert "trace-command:" in readme
     assert "maida import langfuse --trace-id \"$LANGFUSE_TRACE_ID\"" in readme
     assert "LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}" in readme
@@ -464,7 +542,7 @@ def test_readme_documents_langfuse_trace_command_without_inline_secrets():
 
 def test_acceptance_workflow_has_a_read_only_candidate_job_and_fresh_writer():
     import re
-    workflows = [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", README_PATH.read_text(), re.S)]
+    workflows = [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", _documentation_text(), re.S)]
     workflow = next(w for w in workflows if w.get("name") == "Accept Maida Baseline")
     jobs = workflow["jobs"]
     assert set(jobs) == {"authorize", "capture", "write"}

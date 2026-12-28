@@ -32,17 +32,19 @@ No behavior changed from the accepted baseline across the sampled trials.
 
 ### Action merge decision
 
+Evaluated PR head: `<head-sha>`.
+
 Mode: **blocking**. GitHub conclusion: **success**.
 
 Only a behavioral PASS with accepted configuration and successful check publication can authorize this commit.
 
 Configuration: **unchanged**. Policy always comes from the trusted PR base. See the named check for revision and configuration hashes.
 
+### Next safe action
+
+Review the observed coverage and confirm the required checks belong to this PR head. Continue normal code review and correctness/security checks; this behavioral PASS covers the observed executions only.
+
 ---
-
-### Accept this intentional change
-
-After reviewing the diff and trace, a repository maintainer can comment `/maida accept [optional reason]` on this PR.
 
 <details>
 <summary><i>Reproducibility Instructions</i></summary>
@@ -52,7 +54,7 @@ The `maida view <id>` command in this report refers to this CI job's trace store
 From this PR checkout, record a fresh local run and rerun the same assertion inputs:
 
 ```bash
-python -m pip install maida-ai==0.5.3
+python -m pip install maida-ai==0.6.1
 MAIDA_REPRO_DIR=$(mktemp -d)
 git show <base-sha>:policy.yaml > "$MAIDA_REPRO_DIR/policy.yaml"
 git show <base-sha>:baseline.json > "$MAIDA_REPRO_DIR/baseline.json"

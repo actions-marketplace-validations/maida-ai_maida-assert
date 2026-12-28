@@ -1,8 +1,8 @@
 {
   "contract_version": 1,
-  "engine_ref": "v0.5.3",
-  "install_requirement": "maida-ai>=0.5",
-  "action_ref": "maida-ai/maida-assert@v5",
+  "engine_ref": "v0.6.1",
+  "install_requirement": "maida-ai>=0.6.1",
+  "action_ref": "maida-ai/maida-assert@v0.6.0",
   "schemas": {
     "trace": "0.2.0",
     "baseline": "0.3.1",
@@ -17,7 +17,9 @@
       "accept",
       "assert",
       "baseline",
+      "check",
       "demo",
+      "detach",
       "diff",
       "drift",
       "export",
@@ -31,6 +33,7 @@
     "command_groups": [
       "capture",
       "import",
+      "onboarding",
       "scenario"
     ]
   }
